@@ -48,11 +48,20 @@ handle_event({call, _} = Call,
      data(Call, Arg, Data),
      [nei(gc_unnamed_portal), pop_callback_module | actions(Call, Arg, Data)]};
 
-handle_event({call, From},
-             {request, #{action := sync}},
+%% Sync is answered only once ReadyForQuery arrives (see the sync state
+%% below). Answering before Sync was even sent let the caller issue its
+%% next request while this connection was still reserved for it and still
+%% waiting for ReadyForQuery, which then arrived in a state that does not
+%% expect it.
+%%
+handle_event({call, _} = Call,
+             {request, #{action := sync = Action} = Arg},
              unsynchronized,
-             _) ->
-    {keep_state_and_data, [{reply, From, ok}, nei(sync)]};
+             Data) ->
+    {next_state,
+     Action,
+     data(Call, Arg, Data),
+     nei(sync)};
 
 handle_event({call, _} = Call,
              {request, #{action := Action} = Arg},
@@ -220,6 +229,27 @@ handle_event(internal, {execute = EventName, [Portal, MaxRows]}, _, _) ->
             size_inclusive(
               [marshal(string, Portal),
                marshal(int32, MaxRows)])]})]};
+
+%% ReadyForQuery after a requested sync: reply first, then leave the
+%% extended query protocol. The reply reaches the pool before the
+%% ready_for_query notification sent on entering {ready_for_query, _}, so
+%% the reservation is released with no request outstanding, and the
+%% caller's next request finds the connection ready for a new statement.
+%%
+handle_event(internal,
+             {recv = EventName, {ready_for_query = Tag, _} = TM},
+             sync,
+             #{from := From} = Data) ->
+    {next_state,
+     TM,
+     maps:without([from, replies], Data),
+     [{reply, From, ok},
+      nei(gc_unnamed_portal),
+      pop_callback_module,
+      nei({telemetry,
+           EventName,
+           #{count => 1},
+           #{tag => Tag}})]};
 
 handle_event(internal,
              {recv = EventName, {ready_for_query = Tag, _} = TM},

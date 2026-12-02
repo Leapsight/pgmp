@@ -267,7 +267,12 @@ handle_event(internal,
              _,
              #{telemetry := Telemetry} = Data) ->
 
-    case gen_tcp:connect(SockAddr, [{mode, binary}]) of
+    %% nodelay: each protocol message is a separate send (e.g. Parse, then
+    %% Flush). With Nagle, the second waits for the server's delayed ACK,
+    %% about 40 ms per round of small messages. The TLS upgrade wraps this
+    %% same socket, so it applies to both.
+    %%
+    case gen_tcp:connect(SockAddr, [{mode, binary}, {nodelay, true}]) of
         {ok, Socket} ->
             {next_state,
              connected,
